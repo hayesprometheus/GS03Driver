@@ -5,8 +5,8 @@ static double low_pass(double *z, double a, double x);
 #include "Studio.h"
 
 typedef struct {
-    double b, a1, a2, z1[2], z2[2], mix;
-    _Atomic int target;    // 线性增益减一，百万分之一
+    double b, a1, a2, z1[2], z2[2], mix[2];
+    _Atomic int target[2];    // 左、右声道的线性增益减一，百万分之一
 } Band;
 typedef struct {
     Band band[10];
@@ -54,7 +54,7 @@ static double approach(double a, double b, double speed) {
 }
 typedef struct {
     const StudioPlan *plan;
-    double cal[10], eq[10], wet, side, pan, amount, cross, low, high;
+    double cal[10][2], eq[10][2], wet, side, pan, amount, cross, low, high;
 } Settings;
 static Settings settings(Effects *e) {
     Settings s = {.plan = receive_plan(&e->studio), .wet = e->enabled,
@@ -64,23 +64,24 @@ static Settings settings(Effects *e) {
                   .cross = e->cross * .001,
                   .low = e->low * 1e-6,
                   .high = e->high * 1e-6};
-    for (int j = 0; j < 10; j++) {
-        s.cal[j] = e->cal.band[j].target * 1e-6;
-        s.eq[j] = e->eq.band[j].target * 1e-6;
-    }
+    for (int j = 0; j < 10; j++)
+        for (int c = 0; c < 2; c++) {
+            s.cal[j][c] = e->cal.band[j].target[c] * 1e-6;
+            s.eq[j][c] = e->eq.band[j].target[c] * 1e-6;
+        }
     return s;
 }
-static void bank_run(Bank *k, const double *mix, double fade, double *x) {
+static void bank_run(Bank *k, const double (*mix)[2], double fade, double *x) {
     double in[] = {x[0], x[1]};
     for (int j = 0; j < 10; j++) {
         Band *f = &k->band[j];
-        f->mix = approach(f->mix, mix[j], fade);
         for (int c = 0; c < 2; c++) {
+            f->mix[c] = approach(f->mix[c], mix[j][c], fade);
             double v = f->b * in[c], y = v + f->z1[c];
             f->z1[c] = f->z2[c] - f->a1 * y;
             f->z2[c] = -v - f->a2 * y;
             if (fabs(f->z1[c]) + fabs(f->z2[c]) < 1e-24) f->z1[c] = f->z2[c] = 0;
-            x[c] += y * f->mix;
+            x[c] += y * f->mix[c];
         }
     }
 }

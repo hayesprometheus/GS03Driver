@@ -20,12 +20,15 @@ flags=(-std=c11 -D_DARWIN_C_SOURCE -O2 -Wall -Wextra -Werror -ISources/Shared -I
 audio=(-framework CoreAudio -framework AudioToolbox -framework Accelerate)
 swift=(xcrun swiftc -swift-version 5 -parse-as-library -O -target "$(uname -m)-apple-macos13.0" -module-cache-path "$work/cache")
 
-# 三组测试互不依赖，并行执行
+# 四组测试互不依赖，并行执行
 pids=()
 (xcrun clang "${flags[@]}" Tests/CoreTest.c -o "$work/core" && "$work/core") & pids+=($!)
 (xcrun clang "${flags[@]}" Tests/EngineTest.c "${audio[@]}" -o "$work/engine" && TEST_DIR="$work" "$work/engine") & pids+=($!)
 ("${swift[@]}" Sources/App/SystemAudio.swift Sources/App/OutputSwitcher.swift Tests/OutputSwitcherTest.swift \
     -o "$work/switcher" && "$work/switcher") & pids+=($!)
+(xcrun clang "${flags[@]}" -mmacosx-version-min=13.0 -c Sources/Audio/Bridge.c -o "$work/test-bridge.o" &&
+    "${swift[@]}" -import-objc-header Sources/Audio/Bridge.h Sources/App/{Mix,StudioMix,Tuning}.swift Tests/TuningTest.swift \
+    "$work/test-bridge.o" "${audio[@]}" -o "$work/tuning" && "$work/tuning") & pids+=($!)
 failed=0
 for p in "${pids[@]}"; do wait "$p" || failed=1; done
 [[ $failed == 0 ]] || { echo "测试未通过"; exit 1; }

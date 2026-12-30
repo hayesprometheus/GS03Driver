@@ -1,8 +1,8 @@
 // 听测信号：1 kHz 参考音与待测音交替，各 0.55 秒，带轻微颤音以避开耳道的尖锐共振。
 #define TONE_REF .0141    // 峰值 -37 dBFS，App 另把音量提高 8 dB；按平时听歌的音量播放时约 60 phon
 typedef struct {
-    _Atomic int hz, db;               // db 为千分之一 dB；hz 为 0 表示关闭
-    double mix, phase, clock, now;    // 渲染线程独占
+    _Atomic int hz, db, ear;                   // db 为千分之一 dB；hz 为 0 表示关闭；ear：0 双耳，1 左耳，2 右耳
+    double mix, phase, clock, now, side[2];    // 渲染线程独占
 } Tone;
 static double tone_sample(Tone *g, int hz, double db) {
     double t = g->clock;

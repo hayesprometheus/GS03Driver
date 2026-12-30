@@ -141,29 +141,44 @@ struct MixerView: View {
         Text(value).monospacedDigit().foregroundStyle(Color.studioMint)
     }
 
+    private var calibrationRows: [(String, [Double])] {
+        if let ears = model.mix.ears { return [("左耳", ears[0]), ("右耳", ears[1])] }
+        return model.mix.cal.map { [("双耳", $0)] } ?? []
+    }
+
     private var calibration: some View {
         HStack(spacing: 7) {
-            if let cal = model.mix.cal {
+            if model.mix.cal != nil || model.mix.ears != nil || model.earCalibration != nil {
                 Toggle("听测校正", isOn: $model.mix.calOn).fixedSize()
                 Spacer()
                 Button("重测", action: model.startTuning).disabled(model.phase != .playing)
-                    .help("重新听测")
+                    .help("左右耳分别听测两遍，约 12 分钟，可中途暂停。旧版校正不受影响")
                 Button { showCalibration = true } label: { Image(systemName: "ellipsis.circle") }
                     .accessibilityLabel("查看或清除校正")
                     .popover(isPresented: $showCalibration) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("GM550 听测校正 · dB").font(.headline)
-                            HStack(spacing: 14) {
-                                ForEach(1...8, id: \.self) { i in
-                                    VStack {
-                                        Text(bandLabels[i]).foregroundStyle(Color.studioMuted)
-                                        Text(String(format: "%+.1f", cal[i])).monospacedDigit()
+                            if model.mix.cal != nil, model.earCalibration != nil || model.mix.ears != nil {
+                                Picker("使用", selection: $model.usesEarCalibration) {
+                                    Text("左右耳").tag(true)
+                                    Text("旧版").tag(false)
+                                }.pickerStyle(.segmented)
+                            }
+                            Grid(horizontalSpacing: 14, verticalSpacing: 6) {
+                                GridRow {
+                                    Text("")
+                                    ForEach(1...8, id: \.self) { Text(bandLabels[$0]) }
+                                }.foregroundStyle(Color.studioMuted)
+                                ForEach(calibrationRows, id: \.0) { name, values in
+                                    GridRow {
+                                        Text(name).foregroundStyle(Color.studioMuted)
+                                        ForEach(1...8, id: \.self) { Text(String(format: "%+.1f", values[$0])).monospacedDigit() }
                                     }
                                 }
                             }
-                            Button("清除校正", role: .destructive) {
+                            Button(model.usesEarCalibration ? "删除左右耳校正" : "删除旧版校正", role: .destructive) {
                                 showCalibration = false
-                                model.mix.cal = nil
+                                model.removeCalibration()
                             }
                         }.padding(16)
                     }
@@ -172,7 +187,7 @@ struct MixerView: View {
                 Spacer()
                 Button("开始听测", action: model.startTuning)
                     .disabled(model.phase != .playing)
-                    .help(model.phase == .playing ? "约 3 分钟，按听感校正 7 个频段" : "开启音频处理后可用")
+                    .help(model.phase == .playing ? "左右耳分别听测两遍，约 12 分钟，可中途暂停" : "开启音频处理后可用")
             }
         }.buttonStyle(.borderless)
     }

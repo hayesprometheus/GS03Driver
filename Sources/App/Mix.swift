@@ -53,12 +53,19 @@ struct Mix: Codable, Equatable {
     var title = Profile.music.rawValue
     var loud = true                                 // 小音量响度补偿
     var cross = true, crossAmount = 50.0            // 交叉馈送
-    var cal: [Double]?                              // 听测得到的 GM550 校正，10 段 dB
+    var cal: [Double]?                              // 旧版听测（双耳共用）的 GM550 校正，10 段 dB
+    var ears: [[Double]]?                           // 左右耳分别听测的校正；有值时代替 cal
     var calOn = true
     var advanced: StudioMix?
     var studio: StudioMix {
         get { advanced ?? StudioMix() }
         set { advanced = newValue }
+    }
+
+    /// 实际生效的校正：左耳、右耳各 10 段。
+    var activeCalibration: [[Double]] {
+        guard calOn else { return [StudioMix.neutral, StudioMix.neutral] }
+        return ears ?? [cal ?? StudioMix.neutral, cal ?? StudioMix.neutral]
     }
 
     mutating func select(_ p: Profile) {
@@ -84,18 +91,20 @@ struct Mix: Codable, Equatable {
     var valid: Bool {
         studio.valid && gains.count == 10 && gains.allSatisfy { abs($0) <= 6 } && abs(width) <= 100 && abs(pan) <= 100
             && (0...100).contains(crossAmount) && (cal.map { $0.count == 10 && $0.allSatisfy { abs($0) <= 6 } } ?? true)
+            && (ears.map { $0.count == 2 && $0.allSatisfy { $0.count == 10 && $0.allSatisfy { abs($0) <= 6 } } } ?? true)
     }
 
     func apply(_ engine: OpaquePointer, volume: Double) {
         bridge_begin_mix(engine)
-        bridge_calibration(engine, (calOn ? cal : nil)?.map(Float.init) ?? [Float](repeating: 0, count: 10))
+        let tuned = activeCalibration
+        bridge_calibration(engine, tuned[0].map(Float.init), tuned[1].map(Float.init))
         let options = studio
         var level = volume
         if options.smart {
             let bass = (0..<3).map { i in
-                let shared = calOn ? (cal?[i] ?? 0) : 0
-                let ear = options.correction ? max(options.left[i], options.right[i]) : 0
-                return gains[i] + shared + ear
+                let left = tuned[0][i] + (options.correction ? options.left[i] : 0)
+                let right = tuned[1][i] + (options.correction ? options.right[i] : 0)
+                return gains[i] + max(left, right)
             }.max() ?? 0
             let boost = options.bands.filter { $0.hz < 180 }.reduce(0.0) { $0 + max(0, $1.gain) }
             let budget = max(0, 6 - max(0, bass + boost))
@@ -109,27 +118,5 @@ struct Mix: Codable, Equatable {
         let ears = options.correction ? options.left + options.right : Array(repeating: 0.0, count: 20)
         bridge_studio(engine, params.map(Float.init), ears.map(Float.init), options.dynamicBass ? 1 : 0,
                       options.split ? 1 : 0, Int32(options.space.rawValue))
-    }
-}
-
-/// 听测校正：逐段把测试音调到与 1 kHz 参考音一样响，再减去人耳本身的等响曲线，剩下的就是耳机的偏差。
-struct Tuning: Equatable {
-    static let bands = [1, 2, 3, 4, 6, 7, 8]
-    static let hz = [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
-    static let phon = 60.0, strength = 0.7, range = 10.0
-
-    var step = 0
-    var offsets = [Double](repeating: 0, count: bands.count)
-    var band: Int { Self.bands[step] }
-    var frequency: Int32 { Int32(Self.hz[band]) }
-    var level: Double { bridge_equal_loudness(Int32(band), Self.phon) - Self.phon + offsets[step] }
-
-    /// 听感有误差，只采用七成；31 Hz 与 16 kHz 难以听准，取相邻段的一半。
-    var result: [Double] {
-        var c = [Double](repeating: 0, count: 10)
-        for (i, j) in Self.bands.enumerated() { c[j] = max(-6, min(6, offsets[i] * Self.strength)) }
-        c[0] = c[1] / 2
-        c[9] = c[8] / 2
-        return c
     }
 }

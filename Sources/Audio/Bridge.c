@@ -33,7 +33,7 @@ struct Bridge {
     Limiter limiter;
     float level, push;    // 渲染线程独占，平滑后的预留余量与数字补偿
     Tone tone;
-    double calDb[10];
+    double calDb[2][10];
     _Atomic int boost;     // 硬件音量补不回来的部分，千分之一 dB
     _Atomic int preamp;    // 目标余量，百万分之一
     _Atomic int makeup;    // 响度补偿，千分之一 dB
@@ -99,7 +99,7 @@ static int gain_code(double db) {
     return (int)lrint(1e6 * (pow(10, db / 20) - 1));
 }
 static void set_eq(Bank *bank, const float *db) {
-    for (int j = 0; j < 10; j++) bank->band[j].target = gain_code(fmax(-6, fmin(6, db[j])));
+    for (int j = 0; j < 10; j++) bank->band[j].target[0] = bank->band[j].target[1] = gain_code(fmax(-6, fmin(6, db[j])));
 }
 void bridge_curve(const float *gains, float *db, int count) {
     Bank bank = {0};
@@ -107,7 +107,7 @@ void bridge_curve(const float *gains, float *db, int count) {
     set_eq(&bank, gains);
     for (int i = 0; i < count; i++) {
         double hz = 20 * pow(1000, i / fmax(1, count - 1));
-        double amplitude = cabs(bank_at(&bank, delay_at(hz)));
+        double amplitude = cabs(bank_at(&bank, delay_at(hz), 0));
         db[i] = (float)(20 * log10(fmax(1e-6, amplitude)));
     }
 }
@@ -116,19 +116,24 @@ void bridge_eq(Bridge *b, const float *db) {
     refresh(b);
 }
 // 校正曲线要求各中心频率处的实际增益准确，相邻频段会互相叠加，所以迭代求出各段的设置。
-void bridge_calibration(Bridge *b, const float *db) {
+void bridge_calibration(Bridge *b, const float *left, const float *right) {
     Bank *k = &b->fx.cal;
-    double want[10], set[10];
+    const float *db[] = {left, right};
+    double want[2][10], set[10];
     int same = 1;
-    for (int j = 0; j < 10; j++) {
-        want[j] = set[j] = fmax(-6, fmin(6, db[j]));
-        same &= want[j] == b->calDb[j];
-    }
+    for (int c = 0; c < 2; c++)
+        for (int j = 0; j < 10; j++) {
+            want[c][j] = fmax(-6, fmin(6, db[c][j]));
+            same &= want[c][j] == b->calDb[c][j];
+        }
     if (same) return;
-    for (int n = 0; n < 25; n++) {
-        for (int j = 0; j < 10; j++) k->band[j].target = gain_code(set[j]);
-        for (int j = 0; j < 10; j++)
-            set[j] = fmax(-14, fmin(10, set[j] + .7 * (want[j] - 20 * log10(cabs(bank_at(k, delay_at(centers[j])))))));
+    for (int c = 0; c < 2; c++) {
+        memcpy(set, want[c], sizeof set);
+        for (int n = 0; n < 25; n++) {
+            for (int j = 0; j < 10; j++) k->band[j].target[c] = gain_code(set[j]);
+            for (int j = 0; j < 10; j++)
+                set[j] = fmax(-14, fmin(10, set[j] + .7 * (want[c][j] - 20 * log10(cabs(bank_at(k, delay_at(centers[j]), c))))));
+        }
     }
     memcpy(b->calDb, want, sizeof want);
     refresh(b);
@@ -151,7 +156,8 @@ void bridge_loudness(Bridge *b, int on, double volume) {
 void bridge_boost(Bridge *b, double db) {
     atomic_store(&b->boost, (int)lrint(1000 * fmax(0, fmin(9, db))));
 }
-void bridge_tone(Bridge *b, int hz, double db) {
+void bridge_tone(Bridge *b, int hz, double db, int ear) {
+    atomic_store(&b->tone.ear, ear);
     atomic_store(&b->tone.db, (int)lrint(1000 * db));
     atomic_store(&b->tone.hz, hz);
 }
@@ -174,7 +180,7 @@ void bridge_message(Bridge *b, char *out, int size) {
 static void render(Bridge *b, float *x, unsigned n) {
     Settings fx = settings(&b->fx);
     float goal = atomic_load(&b->preamp) >= 1000000 ? 1 : atomic_load(&b->preamp) * 1e-6f;
-    int boost = atomic_load(&b->boost), hz = atomic_load(&b->tone.hz);
+    int boost = atomic_load(&b->boost), hz = atomic_load(&b->tone.hz), ear = atomic_load(&b->tone.ear);
     double toneDb = atomic_load(&b->tone.db) * .001;
     if (hz) fx.wet = 0;    // 听测时不经过任何音效
     float push = boost && fx.wet > 0 ? powf(10, boost / 20000.f) : 1;
@@ -193,7 +199,10 @@ static void render(Bridge *b, float *x, unsigned n) {
         if (hz || b->tone.mix > 0) {
             b->tone.mix = approach(b->tone.mix, hz ? 1 : 0, 1 / (.02 * RATE));
             double v = hz ? tone_sample(&b->tone, hz, toneDb) : 0;
-            for (int c = 0; c < 2; c++) p[c] = (float)(p[c] * (1 - b->tone.mix) + v * b->tone.mix);
+            for (int c = 0; c < 2; c++) {
+                b->tone.side[c] = approach(b->tone.side[c], !ear || ear == c + 1, 1 / (.02 * RATE));    // 换耳时淡入淡出
+                p[c] = (float)(p[c] * (1 - b->tone.mix) + v * b->tone.side[c] * b->tone.mix);
+            }
         }
         active += fabsf(p[0]) + fabsf(p[1]) > 0.00001f;
         float level = hz ? 1 : goal;

@@ -35,10 +35,13 @@ enum Phase { case idle, starting, playing, stopping }
     @Published var tuning: Tuning? {
         didSet {
             guard let engine else { return }
-            if let t = tuning { bridge_tone(engine, t.frequency, t.level) } else { bridge_tone(engine, 0, 0) }
+            if let t = tuning { bridge_tone(engine, t.frequency, t.level, Int32(t.current.ear + 1)) } else { bridge_tone(engine, 0, 0, 0) }
             if (tuning == nil) != (oldValue == nil) { matchLoudness() }
         }
     }
+    private var draft: Tuning?                  // 中途退出的听测，下次接着做
+    /// 最近一次左右耳听测的结果。
+    @Published private(set) var earCalibration: [[Double]]?
     let levels = Levels()
     @Published var presets: [SavedPreset] = [] {
         didSet {
@@ -87,6 +90,7 @@ enum Phase { case idle, starting, playing, stopping }
         guard let data = store.data(forKey: "settings"), let saved = try? JSONDecoder().decode(Preferences.self, from: data),
               saved.mix.valid else { return }
         preferences = saved
+        earCalibration = saved.ears ?? saved.mix.ears
         mix = saved.mix
         destination = saved.destination
         autoSwitch = saved.autoSwitch
@@ -102,6 +106,7 @@ enum Phase { case idle, starting, playing, stopping }
         preferences.destination = destination
         preferences.volumes[destination.rawValue] = volume
         preferences.autoSwitch = autoSwitch
+        preferences.ears = earCalibration
         if let data = try? JSONEncoder().encode(preferences) { store.set(data, forKey: "settings") }
     }
 
@@ -206,17 +211,47 @@ enum Phase { case idle, starting, playing, stopping }
     // MARK: - 听测校正
 
     func startTuning() {
-        if phase == .playing { tuning = Tuning() }
+        if phase == .playing { tuning = draft ?? Tuning() }
+    }
+
+    func restartTuning() {
+        draft = nil
+        tuning = Tuning()
     }
 
     func endTuning(apply: Bool) {
         guard let t = tuning else { return }
-        tuning = nil
+        suspendTuning()
         guard apply else { return }
-        mix.cal = t.result
+        draft = nil
+        earCalibration = t.result
+        mix.ears = t.result
         mix.calOn = true
         mix.wet = true
-        Log.write("听测校正 " + t.result.map { String(format: "%+.1f", $0) }.joined(separator: " "))
+        let text = t.result.map { $0.map { String(format: "%+.1f", $0) }.joined(separator: " ") }
+        Log.write("听测校正 左 \(text[0])；右 \(text[1])；单次误差约 " + String(format: "%.1f dB", t.spread))
+    }
+
+    private func suspendTuning() {
+        if let t = tuning { draft = t.index > 0 ? t : nil }
+        tuning = nil
+    }
+
+    /// 在左右耳校正与旧版校正之间切换，两份数据都保留。
+    var usesEarCalibration: Bool {
+        get { mix.ears != nil }
+        set { mix.ears = newValue ? mix.ears ?? earCalibration : nil }
+    }
+
+    /// 删除当前正在使用的那一份校正。
+    func removeCalibration() {
+        if mix.ears != nil {
+            earCalibration = nil
+            mix.ears = nil
+        } else {
+            mix.cal = nil
+            if earCalibration != nil { mix.ears = earCalibration }
+        }
     }
 
     // MARK: - 开启与关闭
@@ -308,7 +343,7 @@ enum Phase { case idle, starting, playing, stopping }
 
     func stop(_ reason: String = "正在关闭") {
         guard phase == .playing || phase == .starting else { return }
-        tuning = nil
+        suspendTuning()
         status = reason
         Log.write(reason)
         guard let engine else { finish("已取消"); return }
@@ -319,7 +354,7 @@ enum Phase { case idle, starting, playing, stopping }
 
     private func finish(_ message: String) {
         token += 1
-        tuning = nil
+        suspendTuning()
         restoreUntil = now + 10
         if let engine {
             Log.write(message + " " + summary(engine))

@@ -66,7 +66,7 @@ static void loudness_test(void) {
             apply(b, k);
             if (dark == 2) {    // 全部开启：-25 dB 小音量、交叉馈送、一条校正曲线
                 const float cal[10] = {3, 3, -2, 1, 0, 0, 2, -4, 3, 2};
-                bridge_calibration(b, cal);
+                bridge_calibration(b, cal, cal);
                 bridge_loudness(b, 1, -25);
                 bridge_fx(b, 1, widths[k], 0, 0, 50);
             }
@@ -211,13 +211,25 @@ static void new_effects_test(void) {
     // 校正：中心频率处的实际增益准确
     const float cal[10] = {3, 4, -3, 2, -1, 0, 2, -5, 6, 3};
     bridge_loudness(b, 0, 0);
-    bridge_calibration(b, cal);
+    bridge_calibration(b, cal, cal);
     double worst = 0;
     for (int j = 0; j < 10; j++) worst = fmax(worst, fabs(level_at(b, centers[j], 1, 1, NULL) - cal[j]));
     printf("校正曲线最大误差 %.2f dB\n", worst);
     assert(worst < .15);
+    // 左右耳不同的校正互不影响
+    const float other[10] = {-2, -3, 1, 4, 0, 0, -4, 3, 2, 1};
+    bridge_calibration(b, cal, other);
+    worst = 0;
+    for (int j = 0; j < 10; j++) {
+        double right, left = level_at(b, centers[j], 1, 1, &right), m[2], s[2];
+        worst = fmax(worst, fmax(fabs(left - cal[j]), fabs(right - other[j])));
+        stereo_at(&b->fx, centers[j], m, s);
+        assert(fabs(20 * log10(m[0]) - left) < .1 && fabs(20 * log10(m[1]) - right) < .1);
+    }
+    printf("左右耳分别校正最大误差 %.2f dB\n", worst);
+    assert(worst < .15);
     // 交叉馈送：居中声音不变；单侧低频漏到对侧，高频基本不漏
-    bridge_calibration(b, flat);
+    bridge_calibration(b, flat, flat);
     bridge_fx(b, 1, 0, 0, 0, 60);
     for (int j = 0; j < 10; j++) assert(fabs(level_at(b, centers[j], 1, 1, NULL)) < .02);
     double r1, r2, l1 = level_at(b, 100, 1, 0, &r1), l2 = level_at(b, 8000, 1, 0, &r2);
@@ -249,7 +261,7 @@ static void new_effects_test(void) {
     printf("补偿 9 dB：满幅输出峰值 %.4f，安静段峰值 %.3f（应为 %.3f）\n", peak, quiet, .2 * pow(10, .45));
     assert(peak <= .97001 && fabs(quiet - .2 * pow(10, .45)) < .01);
     // 听测信号：参考音与待测音电平正确，结束后恢复音乐
-    bridge_tone(b, 125, 12);
+    bridge_tone(b, 125, 12, 0);
     double ref = 0, test = 0;
     for (int n = 0; n < 900; n++) {
         for (int i = 0; i < 1024; i++) x[i] = .3f;
@@ -264,7 +276,26 @@ static void new_effects_test(void) {
     }
     printf("听测信号：参考 %.1f dBFS，待测 %+.1f dB\n", 20 * log10(ref), 20 * log10(test / ref));
     assert(fabs(20 * log10(ref) + 37) < .1 && fabs(20 * log10(test / ref) - 12) < .1);
-    bridge_tone(b, 0, 0);
+    // 单耳听测：另一耳完全静音，换耳时没有突跳
+    for (int ear = 1; ear <= 2; ear++) {
+        bridge_tone(b, 1000, 0, ear);
+        double on = 0, off = 0, jump = 0, last[2] = {x[1022], x[1023]};
+        for (int n = 0; n < 400; n++) {
+            for (int i = 0; i < 1024; i++) x[i] = .3f;
+            render(b, x, 512);
+            drain(b);
+            for (int i = 0; i < 1024; i++) {
+                jump = fmax(jump, fabs(x[i] - last[i & 1]));
+                last[i & 1] = x[i];
+                if (n > 10) {
+                    double *m = (i & 1) == ear - 1 ? &on : &off;
+                    *m = fmax(*m, fabs(x[i]));
+                }
+            }
+        }
+        assert(fabs(20 * log10(on) + 37) < .1 && off == 0 && jump < .003);
+    }
+    bridge_tone(b, 0, 0, 0);
     bridge_fx(b, 0, 0, 0, 0, 0);
     bridge_boost(b, 0);
     for (int n = 0; n < 50; n++) {

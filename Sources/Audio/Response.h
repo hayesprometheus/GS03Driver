@@ -5,11 +5,11 @@ static double hearing(double hz) {
     double r = hz / 1500, shelf = (1 + 2.51 * r * r * r * r) / (1 + r * r * r * r);
     return low * low * shelf * (hz > 1000 ? pow(hz / 1000, -.5) : 1);
 }
-static double complex bank_at(const Bank *k, double complex z) {
+static double complex bank_at(const Bank *k, double complex z, int c) {
     double complex h = 1;
     for (int j = 0; j < 10; j++) {
         const Band *f = &k->band[j];
-        h += f->target * 1e-6 * f->b * (1 - z * z) / (1 + f->a1 * z + f->a2 * z * z);
+        h += f->target[c] * 1e-6 * f->b * (1 - z * z) / (1 + f->a1 * z + f->a2 * z * z);
     }
     return h;
 }
@@ -20,10 +20,10 @@ static double complex delay_at(double hz) {
     return cexp(-_Complex_I * 6.283185307179586 * hz / RATE);
 }
 // 中置声道的完整频率响应（校正、响度补偿、均衡依次相乘）
-static double response(const Effects *e, double hz) {
+static double response(const Effects *e, double hz, int c) {
     double complex z = delay_at(hz);
     double complex shelf = 1 + e->low * 1e-6 * pole_at(e->lowA, z) + e->high * 1e-6 * (1 - pole_at(e->highA, z));
-    return cabs(bank_at(&e->cal, z) * shelf * bank_at(&e->eq, z));
+    return cabs(bank_at(&e->cal, z, c) * shelf * bank_at(&e->eq, z, c));
 }
 // 输入为同相（mid）或反相（side）时，每耳的静态传递函数。动态处理按未触发计算。
 static double bell_at(const Bell *f, double complex z, int c) {
@@ -31,7 +31,7 @@ static double bell_at(const Bell *f, double complex z, int c) {
 }
 static void stereo_at(const Effects *e, double hz, double *mid, double *side) {
     double complex z = delay_at(hz);
-    double common = response(e, hz);
+    double common = 1;
     for (int i = 0; i < 3; i++) common *= bell_at(&e->design.bands[i], z, 0);
     double complex near = 1, far = 0;
     if (e->design.space) {
@@ -44,7 +44,7 @@ static void stereo_at(const Effects *e, double hz, double *mid, double *side) {
     double complex split = e->design.split ? 1 - pole_at(e->studio.bassA, z) : 1;
     double width = cabs((1 + e->width * .01 * split) * (1 - e->cross * .001 * pole_at(e->crossA, z)));
     for (int c = 0; c < 2; c++) {
-        double g = common * (1 - fmax(0, (c ? -1 : 1) * e->pan * .01));
+        double g = common * response(e, hz, c) * (1 - fmax(0, (c ? -1 : 1) * e->pan * .01));
         for (int i = 3; i < 13; i++) g *= bell_at(&e->design.bands[i], z, c);
         mid[c] = g * cabs(near + far);
         side[c] = g * width * cabs(near - far);

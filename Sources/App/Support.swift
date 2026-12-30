@@ -6,6 +6,7 @@ struct Preferences: Codable {
     var destination = Destination.gs03
     var volumes = [String: Double]()
     var autoSwitch = true
+    var ears: [[Double]]?           // 最近一次左右耳听测的结果，切回旧版校正后仍保留
 }
 
 /// ~/Library/Logs/GM550 Audio Studio.log：只记开启、关闭和错误。超过 256 KB 时重新开始。
