@@ -25,6 +25,31 @@ static double response(const Effects *e, double hz) {
     double complex shelf = 1 + e->low * 1e-6 * pole_at(e->lowA, z) + e->high * 1e-6 * (1 - pole_at(e->highA, z));
     return cabs(bank_at(&e->cal, z) * shelf * bank_at(&e->eq, z));
 }
+// 输入为同相（mid）或反相（side）时，每耳的静态传递函数。动态处理按未触发计算。
+static double bell_at(const Bell *f, double complex z, int c) {
+    return cabs(1 + f->gain[c] * f->b * (1 - z * z) / (1 + f->a1 * z + f->a2 * z * z));
+}
+static void stereo_at(const Effects *e, double hz, double *mid, double *side) {
+    double complex z = delay_at(hz);
+    double common = response(e, hz);
+    for (int i = 0; i < 3; i++) common *= bell_at(&e->design.bands[i], z, 0);
+    double complex near = 1, far = 0;
+    if (e->design.space) {
+        int game = e->design.space == 1;
+        double complex pinna = delay_at(5 * hz) - delay_at(8 * hz);
+        near = game ? .83 + .06 * pinna : .76 + .05 * pinna + .10 * delay_at(523 * hz);
+        far = pole_at(e->studio.shadowA, z) * (game ? .23 * delay_at(15 * hz) : .32 * delay_at(25 * hz));
+        if (!game) far -= .08 * delay_at(877 * hz);
+    }
+    double complex split = e->design.split ? 1 - pole_at(e->studio.bassA, z) : 1;
+    double width = cabs((1 + e->width * .01 * split) * (1 - e->cross * .001 * pole_at(e->crossA, z)));
+    for (int c = 0; c < 2; c++) {
+        double g = common * (1 - fmax(0, (c ? -1 : 1) * e->pan * .01));
+        for (int i = 3; i < 13; i++) g *= bell_at(&e->design.bands[i], z, c);
+        mid[c] = g * cabs(near + far);
+        side[c] = g * width * cabs(near - far);
+    }
+}
 // pre 为线性增益，makeup 单位 dB。
 static void headroom(const Effects *e, double *pre, double *makeup) {
     *pre = 1;
@@ -33,10 +58,12 @@ static void headroom(const Effects *e, double *pre, double *makeup) {
     double top = 1, sum = 0, ref = 0;
     double width = e->width * .01, side = .1;    // 典型混音的侧声道能量约为中置的十分之一
     for (int k = 0; k <= 400; k++) {
-        double hz = 20 * pow(1000, k / 400.), g = response(e, hz), v = hearing(hz);
-        double s = (1 + width) * cabs(1 - e->cross * .001 * pole_at(e->crossA, delay_at(hz)));
-        top = fmax(top, g);
-        sum += v * g * g * (1 + side * s * s);
+        double hz = 20 * pow(1000, k / 400.), v = hearing(hz), m[2], s[2];
+        stereo_at(e, hz, m, s);
+        for (int c = 0; c < 2; c++) {
+            top = fmax(top, fmax(m[c], s[c] / (1 + fmax(0, width))));
+            sum += .5 * v * (m[c] * m[c] + side * s[c] * s[c]);
+        }
         ref += v * (1 + side);
     }
     *pre = 1 / (top * (1 + fmax(0, width) * .5));

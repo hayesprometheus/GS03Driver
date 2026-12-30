@@ -40,6 +40,20 @@ enum Phase { case idle, starting, playing, stopping }
         }
     }
     let levels = Levels()
+    @Published var presets: [SavedPreset] = [] {
+        didSet {
+            if let data = try? JSONEncoder().encode(presets) { store.set(data, forKey: "studioPresets") }
+        }
+    }
+
+    var currentPreset: String {
+        if !mix.wet { return "A 原声" }
+        if let preset = presets.first(where: { $0.mix == mix }) { return preset.name }
+        if let profile = Profile(rawValue: mix.title), profile.gains == mix.gains, profile.width == mix.width {
+            return profile.rawValue
+        }
+        return "自定义"
+    }
 
     private let store = UserDefaults.standard
     private let switcher = OutputSwitcher(store: .standard)
@@ -63,9 +77,13 @@ enum Phase { case idle, starting, playing, stopping }
     var usesJack: Bool { destination == .jack }
     var volumeRange: ClosedRange<Double> { usesJack ? -64...0 : -37...0 }
     /// 响度补偿以各输出的常用听音音量为准：GS03 约 -32 dB，耳机孔约 -41 dB。
-    private var loudnessVolume: Double { volume + (usesJack ? 21 : 12) }
+    var loudnessVolume: Double { volume + (usesJack ? 21 : 12) }
 
     init() {
+        if let data = store.data(forKey: "studioPresets"),
+           let saved = try? JSONDecoder().decode([SavedPreset].self, from: data) {
+            presets = saved.filter { $0.mix.valid }
+        }
         guard let data = store.data(forKey: "settings"), let saved = try? JSONDecoder().decode(Preferences.self, from: data),
               saved.mix.valid else { return }
         preferences = saved

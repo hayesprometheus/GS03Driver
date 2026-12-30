@@ -21,6 +21,7 @@
 
 struct Bridge {
     Shared *shared;
+    int configuring;
     char *path;
     dispatch_source_t beat;
     AudioUnit in, out;
@@ -28,6 +29,7 @@ struct Bridge {
     Effects fx;
     Scope scope;
     Analyzer meter;
+    _Atomic int peaks[2], clipped, limited;
     Limiter limiter;
     float level, push;    // 渲染线程独占，平滑后的预留余量与数字补偿
     Tone tone;
@@ -41,6 +43,7 @@ struct Bridge {
 };
 
 static void refresh(Bridge *b) {
+    if (b->configuring || !b->shared) return;
     double pre, makeup;
     headroom(&b->fx, &pre, &makeup);
     atomic_store(&b->preamp, (int)(1e6 * pre));
@@ -95,8 +98,21 @@ void bridge_quit(Bridge *b) {
 static int gain_code(double db) {
     return (int)lrint(1e6 * (pow(10, db / 20) - 1));
 }
+static void set_eq(Bank *bank, const float *db) {
+    for (int j = 0; j < 10; j++) bank->band[j].target = gain_code(fmax(-6, fmin(6, db[j])));
+}
+void bridge_curve(const float *gains, float *db, int count) {
+    Bank bank = {0};
+    bank_init(&bank, RATE);
+    set_eq(&bank, gains);
+    for (int i = 0; i < count; i++) {
+        double hz = 20 * pow(1000, i / fmax(1, count - 1));
+        double amplitude = cabs(bank_at(&bank, delay_at(hz)));
+        db[i] = (float)(20 * log10(fmax(1e-6, amplitude)));
+    }
+}
 void bridge_eq(Bridge *b, const float *db) {
-    for (int j = 0; j < 10; j++) b->fx.eq.band[j].target = gain_code(fmax(-6, fmin(6, db[j])));
+    set_eq(&b->fx.eq, db);
     refresh(b);
 }
 // 校正曲线要求各中心频率处的实际增益准确，相邻频段会互相叠加，所以迭代求出各段的设置。
@@ -167,9 +183,12 @@ static void render(Bridge *b, float *x, unsigned n) {
         b->tone.now = toneDb;
     }
     unsigned active = 0;
+    float peak[2] = {0};
+    int clipped = 0;
     b->limiter.least = 1;
     for (unsigned i = 0; i < n; i++) {
         float *p = x + 2 * i;
+        clipped |= fabsf(p[0]) > 1 || fabsf(p[1]) > 1;
         for (int c = 0; c < 2; c++) p[c] = isfinite(p[c]) ? fminf(1, fmaxf(-1, p[c])) : 0;
         if (hz || b->tone.mix > 0) {
             b->tone.mix = approach(b->tone.mix, hz ? 1 : 0, 1 / (.02 * RATE));
@@ -188,7 +207,16 @@ static void render(Bridge *b, float *x, unsigned n) {
         if (b->push != 1)
             for (int c = 0; c < 2; c++) p[c] *= b->push;
         limit(&b->limiter, p, 1 - .03 * b->fx.wet);
+        for (int c = 0; c < 2; c++) peak[c] = fmaxf(peak[c], fabsf(p[c]));
     }
+    // 每块只发布一次，界面读取后归零，保留两次刷新之间的瞬时峰值。
+    for (int c = 0; c < 2; c++) {
+        int next = (int)lrintf(peak[c] * 1000000);
+        int prior = atomic_load(&b->peaks[c]);
+        if (next > prior) atomic_store(&b->peaks[c], next);
+    }
+    if (clipped) atomic_store(&b->clipped, 1);
+    if (b->limiter.least < 1) atomic_store(&b->limited, 1);
     atomic_fetch_add(&b->signal, active);
     atomic_fetch_add(&b->captured, n);
     ring_push(b->shared, x, n);
@@ -325,4 +353,80 @@ Snapshot bridge_stats(Bridge *b) {
                       .captureError = b->error, .bufferMs = (atomic_load(&s->target) - PACKETS * NOMINAL / 2) / 48.,
                       .sender = s->sender,
                       .alive = beat && now_ns() < beat + 3000000000ull};
+}
+
+Monitor bridge_monitor(Bridge *b) {
+    uint64_t read = atomic_load(&b->shared->read);
+    uint64_t queued = atomic_load(&b->shared->write) - read;
+    return (Monitor){.left = 20 * log10(fmax(1, atomic_exchange(&b->peaks[0], 0)) / 1e6),
+                     .right = 20 * log10(fmax(1, atomic_exchange(&b->peaks[1], 0)) / 1e6),
+                     .queuedMs = queued <= RING ? queued * 1000. / RATE : 0,
+                     .rate = RATE,
+                     .clipped = atomic_exchange(&b->clipped, 0),
+                     .limited = atomic_exchange(&b->limited, 0)};
+}
+
+static double bounded(double x, double lo, double hi) {
+    return fmax(lo, fmin(hi, x));
+}
+// 将每个中心频率的期望校正量转换为串联滤波器的设置，消除相邻频段的叠加误差。
+static void fit_ears(StudioPlan *plan, const float *ears) {
+    double set[2][10], next[2][10], want[2][10];
+    int flat = 1;
+    for (int c = 0; c < 2; c++) {
+        for (int i = 0; i < 10; i++) {
+            set[c][i] = want[c][i] = bounded(ears[c * 10 + i], -6, 6);
+            flat &= set[c][i] == 0;
+        }
+    }
+    for (int step = 0; step <= 10; step++) {
+        for (int i = 0; i < 10; i++) plan->bands[3 + i] = bell(centers[i], 2, set[0][i], set[1][i]);
+        if (flat || step == 10) break;
+        double error = 0;
+        for (int i = 0; i < 10; i++) {
+            double complex z = delay_at(centers[i]);
+            for (int c = 0; c < 2; c++) {
+                double gain = 1;
+                for (int j = 3; j < 13; j++) gain *= bell_at(&plan->bands[j], z, c);
+                double delta = want[c][i] - 20 * log10(gain);
+                error = fmax(error, fabs(delta));
+                next[c][i] = bounded(set[c][i] + .85 * delta, -12, 10);
+            }
+        }
+        if (error < .01) break;
+        memcpy(set, next, sizeof set);
+    }
+}
+void bridge_begin_mix(Bridge *b) { b->configuring = 1; }
+void bridge_studio(Bridge *b, const float *peq, const float *ears, int dynamicBass, int split, int space) {
+    StudioPlan *plan = &b->fx.design;
+    plan->dynamic = !!dynamicBass;
+    plan->split = !!split;
+    plan->space = space == 1 || space == 2 ? space : 0;
+    for (int i = 0; i < 3; i++) {
+        double db = bounded(peq[3 * i + 2], -6, 6);
+        plan->bands[i] = bell(bounded(peq[3 * i], 20, 20000), bounded(peq[3 * i + 1], .3, 8), db, db);
+    }
+    fit_ears(plan, ears);
+    Studio *s = &b->fx.studio;
+    s->slots[s->writer] = *plan;
+    s->writer = atomic_exchange(&s->pending, s->writer | 4) & 3;
+    b->configuring = 0;
+    refresh(b);
+}
+
+// 仅用于曲线预览，无设备、文件或定时器。
+Bridge *bridge_preview(void) {
+    Bridge *b = calloc(1, sizeof *b);
+    if (b) effects_init(&b->fx, RATE);
+    return b;
+}
+void bridge_preview_end(Bridge *b, float *left, float *right, int count) {
+    for (int i = 0; i < count; i++) {
+        double mid[2], side[2];
+        stereo_at(&b->fx, 20 * pow(1000, i / fmax(1, count - 1)), mid, side);
+        left[i] = (float)(20 * log10(fmax(1e-6, hypot(mid[0], side[0]) / sqrt(2))));
+        right[i] = (float)(20 * log10(fmax(1e-6, hypot(mid[1], side[1]) / sqrt(2))));
+    }
+    free(b);
 }

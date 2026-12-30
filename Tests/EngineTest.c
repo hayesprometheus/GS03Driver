@@ -275,7 +275,62 @@ static void new_effects_test(void) {
     for (int i = 0; i < 1024; i++) assert(x[i] == .3f);
     bridge_delete(b);
 }
+static void test_monitor(void) {
+    Bridge *b = make();
+    float samples[512] = {.5f, -.25f};
+    render(b, samples, 256);
+    Monitor m = bridge_monitor(b);
+    assert(fabs(m.left + 6.02) < .01 && fabs(m.right + 12.04) < .01);
+    assert(m.rate == RATE && fabs(m.queuedMs - 256. / 48) < .001);
+    assert(!m.clipped && !m.limited && bridge_monitor(b).left == -120);
+    samples[0] = 1.2f;
+    render(b, samples, 256);
+    assert(bridge_monitor(b).clipped && !bridge_monitor(b).clipped);
+    float curve[301], gains[10] = {0};
+    bridge_curve(gains, curve, 301);
+    for (int i = 0; i <= 300; i++) assert(fabs(curve[i]) < .001);
+    gains[5] = 6;
+    bridge_curve(gains, curve, 301);
+    assert(fabs(curve[170] - 6) < .01);
+    bridge_delete(b);
+}
+static void studio_test(void) {
+    Bridge *b = make();
+    float peq[] = {1000, 2, 4, 200, 1, 0, 5000, 1, 0}, ears[20] = {0};
+    ears[15] = -3;
+    bridge_fx(b, 1, 0, 0, 0, 0);
+    bridge_studio(b, peq, ears, 0, 0, 0);
+    double right, left = level_at(b, 1000, 1, 1, &right);
+    assert(fabs(left - 4) < .02 && fabs(right - 1) < .02);
+    peq[2] = 0;
+    for (int i = 0; i < 20; i++) ears[i] = (float)(i % 7 - 3);
+    bridge_studio(b, peq, ears, 0, 0, 0);
+    for (int i = 0; i < 10; i++) {
+        double mid[2], side[2];
+        stereo_at(&b->fx, centers[i], mid, side);
+        for (int c = 0; c < 2; c++) assert(fabs(20 * log10(mid[c]) - ears[10 * c + i]) < .05);
+    }
+    memset(ears, 0, sizeof ears);
+    bridge_fx(b, 1, 60, 0, 0, 0);
+    bridge_studio(b, peq, ears, 1, 1, 0);
+    assert(level_at(b, 30, 1, -1, NULL) < 1 && level_at(b, 4000, 1, -1, NULL) > 3);
+    assert(level_at(b, 60, 12, 12, NULL) < 20);
+    bridge_fx(b, 1, 0, 0, 0, 0);
+    for (int mode = 1; mode <= 2; mode++) {
+        bridge_studio(b, peq, ears, 0, 0, mode);
+        level_at(b, 500, 1, 0, &right);
+        assert(right > -20 && right < -6);
+        double m[2], s[2];
+        stereo_at(&b->fx, 2000, m, s);
+        assert(fabs(level_at(b, 2000, 1, 1, NULL) - 20 * log10(m[0])) < .02);
+    }
+    bridge_fx(b, 0, 0, 0, 0, 0);
+    assert(fabs(level_at(b, 500, 1, 0, &right)) < .01 && right < -100);
+    bridge_delete(b);
+}
 int main(void) {
+    studio_test();
+    test_monitor();
     bypass_test();
     new_effects_test();
     loudness_test();

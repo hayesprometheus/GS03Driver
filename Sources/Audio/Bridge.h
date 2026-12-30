@@ -27,3 +27,16 @@ void bridge_boost(Bridge *, double db);                   // 音量接近最大�
 void bridge_tone(Bridge *, int hz, double db);            // 听测信号，0 Hz 关闭
 double bridge_equal_loudness(int band, double phon);
 int bridge_spectrum(Bridge *, float *db);
+
+typedef struct {
+    double left, right, queuedMs;    // 限幅后、输出音量前的峰值（dBFS），实时排队时长
+    int rate, clipped, limited;
+} Monitor;
+Monitor bridge_monitor(Bridge *);
+void bridge_curve(const float *gains, float *db, int count);
+
+// 每段 PEQ 三个数：频率、Q、增益。校正为左十段、右十段。
+void bridge_begin_mix(Bridge *);
+void bridge_studio(Bridge *, const float *peq, const float *ears, int dynamicBass, int split, int space);
+Bridge *bridge_preview(void);
+void bridge_preview_end(Bridge *, float *left, float *right, int count);

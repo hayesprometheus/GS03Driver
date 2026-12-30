@@ -3,94 +3,177 @@ import SwiftUI
 let bandLabels = ["31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
 
 struct MixerView: View {
-    @Binding var mix: Mix
-    let playing: Bool
-    let tune: () -> Void
+    @ObservedObject var model: Manager
+    @State private var showCurve = false
+    @State private var editing = false
+    @State private var showCalibration = false
 
     var body: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Picker("对比", selection: $mix.wet) {
-                        Text("A  原声").tag(false)
-                        Text("B  增强").tag(true)
-                    }.pickerStyle(.segmented).frame(width: 260)
-                    Button("切换 A/B") { mix.wet.toggle() }.keyboardShortcut("b", modifiers: .command)
-                    Spacer()
-                    Text(mix.wet ? "正在应用 · " + mix.title : "原声 · 数据逐位不变").foregroundStyle(.secondary)
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                Label {
+                    Text("均衡器").font(.system(size: 13, weight: .semibold))
+                } icon: {
+                    Image(systemName: "slider.vertical.3").foregroundStyle(Color.studioMint)
+                }.fixedSize()
+                HStack(spacing: 2) {
+                    ForEach(Profile.original, id: \.self) { profile in
+                        let selected = model.currentPreset == profile.rawValue
+                        Button(profile.rawValue) { model.mix.select(profile) }
+                            .buttonStyle(StudioButton(selected: selected, height: 26, subtle: true))
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
                 }
-                profiles
-                equalizer
-                HStack {
-                    Text("宽度  \(100 + Int(mix.width))%").frame(width: 100)
-                    Slider(value: $mix.width, in: -100...100, step: 1)
-                    Text("平衡  \(Int(mix.pan))").frame(width: 90)
-                    Slider(value: $mix.pan, in: -100...100, step: 1)
-                    Button("居中") { mix.pan = 0 }
+                .padding(3).background(Color.studioBase, in: RoundedRectangle(cornerRadius: 9))
+                Button { showCurve.toggle() } label: {
+                    Label(showCurve ? "推子" : "曲线", systemImage: showCurve ? "slider.vertical.3" : "chart.xyaxis.line")
+                }.buttonStyle(StudioButton(selected: showCurve, height: 30)).frame(width: 68)
+                Button { editing = true } label: {
+                    Label("专业调音", systemImage: "dial.medium")
                 }
-                enhancements
-                calibration
-                Text("宽度 100% 为原始立体声，单声道素材加宽无效 · 切换 A/B 时自动匹配响度").font(.caption).foregroundStyle(.secondary)
-            }.padding(8)
-        }
-    }
-
-    private var profiles: some View {
-        HStack(spacing: 5) {
-            ForEach(Profile.allCases, id: \.self) { p in
-                Button(p.rawValue) { mix.select(p) }
-                    .tint(mix.title == p.rawValue && mix.wet ? Color.accentColor : Color.secondary)
-                    .buttonStyle(.bordered)
+                .buttonStyle(StudioButton(height: 30)).frame(width: 94)
+                .sheet(isPresented: $editing) { StudioEditor(model: model) }
             }
-            Spacer()
-            Toggle("压低突发响声", isOn: $mix.compress)
-        }.controlSize(.small)
+            Group {
+                if showCurve {
+                    ResponseCurve(mix: model.mix, volume: model.loudnessVolume)
+                } else {
+                    equalizer
+                }
+            }.frame(height: 180)
+        }
+        .padding(.horizontal, 18).padding(.vertical, 14)
+        .studioSurface()
+
+        soundControls
     }
 
     private var equalizer: some View {
-        DisclosureGroup("10 段均衡器  ·  ±6 dB") {
-            HStack(spacing: 12) {
-                ForEach(0..<10, id: \.self) { j in
-                    VStack(spacing: 3) {
-                        Text(String(format: "%+.0f", mix.gains[j])).monospacedDigit()
-                        Slider(value: $mix.gains[j], in: -6...6, step: 1)
-                            .frame(width: 100).rotationEffect(.degrees(-90)).frame(width: 32, height: 104)
-                            .accessibilityLabel(bandLabels[j] + " Hz")
-                        Text(bandLabels[j]).foregroundStyle(.secondary)
+        HStack(spacing: 6) {
+            ZStack {
+                Text("dB").offset(y: -82)
+                Text("+6").offset(y: -60)
+                Text("0")
+                Text("−6").offset(y: 60)
+                Text("Hz").offset(y: 82)
+            }
+            .font(.system(size: 10, design: .monospaced))
+            .foregroundStyle(Color.studioMuted)
+            .frame(width: 22)
+            HStack(spacing: 0) {
+                ForEach(bandLabels.indices, id: \.self) { j in
+                    let gain = model.mix.gains[j]
+                    VStack(spacing: 6) {
+                        Text(gain == 0 ? "0" : String(format: "%+.0f", gain))
+                            .foregroundStyle(gain == 0 ? Color.studioMuted : .studioMint)
+                        Fader(gain: $model.mix.gains[j], label: bandLabels[j])
+                        Text(bandLabels[j]).foregroundStyle(Color.studioMuted)
                     }.frame(maxWidth: .infinity)
                 }
-            }.font(.caption)
-        }
+            }
+            .font(.system(size: 12, weight: .medium)).monospacedDigit()
+            .background {
+                VStack(spacing: 0) {
+                    ForEach(0...4, id: \.self) { i in
+                        if i > 0 { Spacer() }
+                        Rectangle().fill(.white.opacity(i == 2 ? 0.23 : 0.065)).frame(height: 1)
+                    }
+                }.frame(height: 120)
+            }
+        }.help("10 段均衡器 · ±6 dB · 双击推子归零")
     }
 
-    private var enhancements: some View {
-        HStack {
-            Toggle("小音量响度补偿", isOn: $mix.loud)
-                .help("音量调低时补回人耳听不清的低音和高音，音量越低补得越多")
-            Divider().frame(height: 16)
-            Toggle("交叉馈送", isOn: $mix.cross)
-                .help("让左右声道的低频轻微混合，接近音箱听感，久听不累")
-            Slider(value: $mix.crossAmount, in: 0...100, step: 5).frame(maxWidth: 160).disabled(!mix.cross)
-                .accessibilityLabel("交叉馈送强度")
-            Text("\(Int(mix.crossAmount))%").monospacedDigit().foregroundStyle(.secondary).frame(width: 42)
-            Spacer()
+    private var soundControls: some View {
+        HStack(spacing: 18) {
+            VStack(spacing: 8) {
+                HStack {
+                    Text("声场宽度")
+                    Spacer()
+                    readout("\(100 + Int(model.mix.width))%")
+                }.frame(height: 20)
+                Slider(value: $model.mix.width, in: -100...100, step: 1)
+                    .accessibilityLabel("宽度").help("100% 为原始立体声，单声道素材加宽无效")
+                switchRow("小音量响度补偿", value: $model.mix.loud)
+                    .help("音量调低时补回人耳听不清的低音和高音")
+            }.frame(maxWidth: .infinity)
+            Divider().frame(height: 76)
+            VStack(spacing: 8) {
+                HStack {
+                    Text("左右平衡")
+                    Button { model.mix.pan = 0 } label: { Image(systemName: "arrow.uturn.backward") }
+                        .buttonStyle(.borderless).help("恢复居中").accessibilityLabel("恢复居中")
+                    Spacer()
+                    readout(model.mix.pan == 0 ? "居中" : String(format: "%+.0f", model.mix.pan))
+                }.frame(height: 20)
+                Slider(value: $model.mix.pan, in: -100...100, step: 1).accessibilityLabel("平衡")
+                switchRow("压低突发响声", value: $model.mix.compress)
+            }.frame(maxWidth: .infinity)
+            Divider().frame(height: 76)
+            VStack(spacing: 8) {
+                let spatial = model.mix.studio.space != .off
+                HStack {
+                    Toggle("交叉馈送", isOn: $model.mix.cross)
+                        .disabled(spatial)
+                        .help(spatial ? "空间模式开启时暂停交叉馈送" : "混合左右声道的低频，接近音箱听感")
+                    Spacer()
+                    readout(spatial ? "已暂停" : "\(Int(model.mix.crossAmount))%")
+                }.frame(height: 20)
+                Slider(value: $model.mix.crossAmount, in: 0...100, step: 5)
+                    .disabled(!model.mix.cross || spatial).accessibilityLabel("交叉馈送强度")
+                calibration.frame(height: 22)
+            }.frame(maxWidth: .infinity)
         }
+        .toggleStyle(.switch).controlSize(.small)
+        .font(.system(size: 12)).lineLimit(1)
+        .padding(.horizontal, 18).padding(.vertical, 14)
+        .studioSurface()
+    }
+
+    private func switchRow(_ title: String, value: Binding<Bool>) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Toggle(title, isOn: value).labelsHidden().fixedSize()
+        }.frame(height: 22)
+    }
+
+    private func readout(_ value: String) -> some View {
+        Text(value).monospacedDigit().foregroundStyle(Color.studioMint)
     }
 
     private var calibration: some View {
-        HStack {
-            if let cal = mix.cal {
-                Toggle("GM550 听测校正", isOn: $mix.calOn)
-                Text((1...8).map { String(format: "%+.0f", cal[$0]) }.joined(separator: " ")).monospacedDigit().foregroundStyle(.secondary)
-                    .help("63 Hz 到 8 kHz 各段的校正量，单位 dB")
-                Button("重新听测", action: tune).disabled(!playing)
-                Button("清除") { mix.cal = nil }
+        HStack(spacing: 7) {
+            if let cal = model.mix.cal {
+                Toggle("听测校正", isOn: $model.mix.calOn).fixedSize()
+                Spacer()
+                Button("重测", action: model.startTuning).disabled(model.phase != .playing)
+                    .help("重新听测")
+                Button { showCalibration = true } label: { Image(systemName: "ellipsis.circle") }
+                    .accessibilityLabel("查看或清除校正")
+                    .popover(isPresented: $showCalibration) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("GM550 听测校正 · dB").font(.headline)
+                            HStack(spacing: 14) {
+                                ForEach(1...8, id: \.self) { i in
+                                    VStack {
+                                        Text(bandLabels[i]).foregroundStyle(Color.studioMuted)
+                                        Text(String(format: "%+.1f", cal[i])).monospacedDigit()
+                                    }
+                                }
+                            }
+                            Button("清除校正", role: .destructive) {
+                                showCalibration = false
+                                model.mix.cal = nil
+                            }
+                        }.padding(16)
+                    }
             } else {
-                Text("GM550 听测校正")
-                Button("开始听测", action: tune).disabled(!playing)
-                Text(playing ? "约 3 分钟，按听感拉平耳机偏多或偏少的频段" : "开启后可用").foregroundStyle(.secondary)
+                Label("听测校正", systemImage: "ear")
+                Spacer()
+                Button("开始听测", action: model.startTuning)
+                    .disabled(model.phase != .playing)
+                    .help(model.phase == .playing ? "约 3 分钟，按听感校正 7 个频段" : "开启音频处理后可用")
             }
-            Spacer()
-        }.controlSize(.small)
+        }.buttonStyle(.borderless)
     }
 }

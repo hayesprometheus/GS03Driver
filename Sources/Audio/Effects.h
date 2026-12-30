@@ -1,5 +1,9 @@
 // 音效链，仅渲染线程持有滤波器和包络状态。顺序：
-// GM550 校正 → 小音量响度补偿 → 10 段均衡 → 宽度 → 交叉馈送 → 压低突发响声 → 平衡 →（补偿增益）→ 前视限幅
+// GM550 校正 → 小音量响度补偿 → 10 段均衡 → PEQ → 动态低频 → 分频宽度 → 交叉馈送 → 双耳空间 → 分耳校正 → 压低突发响声 → 平衡 →（补偿增益）→ 前视限幅
+static double approach(double a, double b, double speed);
+static double low_pass(double *z, double a, double x);
+#include "Studio.h"
+
 typedef struct {
     double b, a1, a2, z1[2], z2[2], mix;
     _Atomic int target;    // 线性增益减一，百万分之一
@@ -9,6 +13,8 @@ typedef struct {
 } Bank;
 typedef struct {
     Bank cal, eq;
+    Studio studio;
+    StudioPlan design;    // 主线程独占
     _Atomic int enabled, width, pan, compress, cross, low, high;    // cross 千分之一；low、high 为线性增益减一，百万分之一
     double lowA, highA, crossA, lowZ[2], highZ[2], crossZ;
     double fade, wet, side, balance, amount, feed, lowMix, highMix, peak, release;
@@ -31,6 +37,10 @@ static void bank_init(Bank *k, double rate) {
     }
 }
 static void effects_init(Effects *e, double rate) {
+    e->studio.writer = 1;
+    e->studio.pending = 2;
+    e->studio.bassA = pole(150, rate);
+    e->studio.shadowA = pole(1800, rate);
     e->fade = 1 / (0.015 * rate);
     e->release = exp(-1 / (0.12 * rate));
     e->lowA = pole(LOW_HZ, rate);
@@ -43,10 +53,11 @@ static double approach(double a, double b, double speed) {
     return a + fmin(speed, fmax(-speed, b - a));
 }
 typedef struct {
+    const StudioPlan *plan;
     double cal[10], eq[10], wet, side, pan, amount, cross, low, high;
 } Settings;
 static Settings settings(Effects *e) {
-    Settings s = {.wet = e->enabled,
+    Settings s = {.plan = receive_plan(&e->studio), .wet = e->enabled,
                   .side = e->width * .01,
                   .pan = e->pan * .01,
                   .amount = e->compress,
@@ -93,11 +104,19 @@ static void process(Effects *e, const Settings *s, float *p, float gain) {
         x[c] += e->lowMix * low + e->highMix * high;
     }
     bank_run(&e->eq, s->eq, e->fade, x);
+    Studio *studio = &e->studio;
+    filter_range(studio, s->plan, x, 0, 3, e->fade);
+    dynamic_bass(studio, s->plan, x, e->release);
     // 交叉馈送只减弱低频的侧声道：等于把对侧低频以约 0.2 ms 延迟混入，居中的人声与单声道完全不变。
-    double mid = (x[0] + x[1]) * .5, diff = (x[0] - x[1]) * .5 * (1 + e->side);
+    double mid = (x[0] + x[1]) * .5, diff = (x[0] - x[1]) * .5;
+    studio->split = approach(studio->split, s->plan->split, e->fade);
+    double bass = low_pass(&studio->sideLow, studio->bassA, diff);
+    diff += e->side * (diff - studio->split * bass);
     diff -= e->feed * low_pass(&e->crossZ, e->crossA, diff);
     x[0] = mid + diff;
     x[1] = mid - diff;
+    binaural(studio, s->plan->space, x, e->fade);
+    filter_range(studio, s->plan, x, 3, 13, e->fade);
     e->peak = fmax(e->peak * e->release, fmax(fabs(x[0]), fabs(x[1])));
     double linked = 1 - e->amount * .75 * (1 - .25 / fmax(.25, e->peak));
     for (int c = 0; c < 2; c++) {
