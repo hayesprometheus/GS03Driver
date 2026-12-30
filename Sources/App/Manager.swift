@@ -387,6 +387,7 @@ enum Phase { case idle, starting, playing, stopping }
                 elapsed = 0
                 prior = v
                 stalled = 0
+                Log.write(String(format: "已开启，软件缓冲约 %.0f ms", v.bufferMs))
                 if autoSwitch, let next {
                     restoreUntil = 0
                     if let message = switcher.take(scan, input: next.input) { Log.write(message) }

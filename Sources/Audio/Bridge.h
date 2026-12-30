@@ -2,7 +2,8 @@
 typedef struct Bridge Bridge;
 typedef struct {
     uint64_t captured, signalFrames, breaks, usbIssues;
-    double makeup;    // B 增强需要补回的音量，单位 dB
+    double makeup;      // B 增强需要补回的音量，单位 dB
+    double bufferMs;    // 环形缓冲的平均积压，毫秒
     int32_t captureError, sender, alive;
 } Snapshot;
 // sender：0 未连接，1 正在接管或交还，2 播放中，3 已结束，4 失败

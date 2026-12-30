@@ -10,11 +10,13 @@
 #define RATE 48000
 #define NOMINAL 48              // 每个 1 ms USB 帧的标称采样数
 #define RING 32768              // 帧，2 的幂
-#define TARGET 1920             // 目标积压 40 ms
-#define PACKETS 10              // 每个 USB 传输 10 ms
+// 目标积压 = 采集每次回调的帧数 + MARGIN。MARGIN 容得下一次约 12 ms 的调度延迟，外加取数一次的量。
+#define MARGIN 1024
+#define PACKETS 5               // 每个 USB 传输 5 ms
+#define CAPTURE_FRAMES 128      // 向 BlackHole 请求的每次回调帧数（约 2.7 ms）
 #define MAX_PACKET_FRAMES 50    // 端点最大包长 200 字节
 #define PPM_LIMIT 300.0
-#define MAGIC 0x47533230u
+#define MAGIC 0x47533231u
 
 // 发送端状态
 enum { SEND_WAIT, SEND_BUSY, SEND_PLAYING, SEND_DONE, SEND_FAILED };    // BUSY：正在接管或交还声卡
@@ -26,7 +28,7 @@ typedef struct {
     _Atomic uint64_t captureBeat, senderBeat;
     _Atomic uint64_t dropped;
     // App → 发送端。发送端会限幅，不信任数值。
-    _Atomic int quit, volume, mute;    // volume 单位 0.01 dB
+    _Atomic int quit, volume, mute, target;    // volume 单位 0.01 dB
     // 发送端 → App
     _Atomic int sender;
     _Atomic uint64_t under, over, errors, gaps;
@@ -37,6 +39,12 @@ _Static_assert(ATOMIC_LLONG_LOCK_FREE == 2 && ATOMIC_INT_LOCK_FREE == 2, "需要
 
 static inline uint64_t now_ns(void) {
     return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+
+// 目标积压（帧）。对端写入的值先限幅再用。
+static inline uint64_t ring_target(Shared *s) {
+    int t = atomic_load_explicit(&s->target, memory_order_relaxed);
+    return (uint64_t)(t < 480 ? 480 : t > 4800 ? 4800 : t);
 }
 
 // ---------- 采集端 ----------
@@ -78,7 +86,7 @@ static inline int plan_next(Feeder *f, double ppm) {
 static inline int feeder_fill(Feeder *f, Shared *s, int16_t *out, int lens[PACKETS]) {
     uint64_t w = atomic_load_explicit(&s->write, memory_order_acquire);
     uint64_t r = atomic_load_explicit(&s->read, memory_order_relaxed);
-    uint64_t level = w - r;
+    uint64_t level = w - r, TARGET = ring_target(s);
     if (level > RING) {
         r = w;
         level = 0;
@@ -101,7 +109,7 @@ static inline int feeder_fill(Feeder *f, Shared *s, int16_t *out, int lens[PACKE
     double ppm = 0;
     if (f->primed) {
         // 声卡会跟随发送速率，因此只调整每包帧数，不做重采样。
-        f->smooth += 0.01 * (((double)level - TARGET) - f->smooth);
+        f->smooth += 0.001 * PACKETS * (((double)level - (double)TARGET) - f->smooth);    // 时间常数约 1 秒
         ppm = fmax(-PPM_LIMIT, fmin(PPM_LIMIT, f->smooth));
         atomic_store_explicit(&f->ppm, ppm, memory_order_relaxed);
     }

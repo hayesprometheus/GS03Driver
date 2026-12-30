@@ -29,7 +29,7 @@ struct MainView: View {
                 SpectrumView(levels: model.levels)
                 Text(model.usesJack
                      ? "音量滑块就是耳机孔的系统音量。"
-                     : "开启期间 GS03 的麦克风和按键不可用，声音约有 0.1 秒延迟。免密码：" + model.passwordless.rawValue + "。")
+                     : "开启期间 GS03 的麦克风和按键不可用，声音约有 0.05 秒延迟。免密码：" + model.passwordless.rawValue + "。")
                     .font(.caption).foregroundStyle(.secondary)
             }.padding(22)
         }

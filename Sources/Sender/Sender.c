@@ -19,7 +19,7 @@
 #define PID 0x0028
 #define EP_OUT 0x01
 #define OUT_MAX 200
-#define TRANSFERS 8    // 共 80 ms 队列
+#define TRANSFERS 5    // 共 25 ms 队列
 #define FU_SPEAKER 9
 
 static Shared *shared;

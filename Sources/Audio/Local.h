@@ -14,6 +14,7 @@ static void local_pull(Local *l, Shared *s, float *out, unsigned n) {
     uint64_t w = atomic_load_explicit(&s->write, memory_order_acquire);
     uint64_t r = atomic_load_explicit(&s->read, memory_order_relaxed);
     int quit = atomic_load(&s->quit);
+    uint64_t TARGET = ring_target(s);
     if (w - r > RING) {
         r = w;
         l->primed = 0;
@@ -34,7 +35,7 @@ static void local_pull(Local *l, Shared *s, float *out, unsigned n) {
     float goal = quit || atomic_load(&s->mute) ? 0 : powf(10, atomic_load(&s->volume) / 2000.f);
     double step = 1;
     if (l->primed) {
-        l->smooth += fmin(1, n / 48000.) * (((double)(w - r) - TARGET) - l->smooth);
+        l->smooth += fmin(1, n / 48000.) * (((double)(w - r) - (double)TARGET) - l->smooth);
         double ppm = fmax(-PPM_LIMIT * 3, fmin(PPM_LIMIT * 3, l->smooth * 2));
         step = 1 + ppm * 1e-6;
     }

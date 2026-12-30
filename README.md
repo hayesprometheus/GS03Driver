@@ -30,6 +30,8 @@ GM550 耳机在 Mac 上的音效软件，并解决 HECATE GS03 声卡（USB `2d9
 
 音量用软件里的滑块调。使用 GS03 时，开启期间它的麦克风和按键不可用。
 
+延迟（按缓冲大小估算，未用仪器实测）：GS03 约 50–55 ms，耳机孔约 35–40 ms。其中软件缓冲约 21 ms（`MARGIN`，`Sources/Shared/Core.h`），GS03 另有 USB 发送队列约 22 ms（`TRANSFERS`，`Sources/Sender/Sender.c`）。再缩小更容易断音：模拟中 16 ms 的软件缓冲遇到一次 12 ms 的调度延迟就会断。
+
 ### 音效
 
 「A 原声」不做任何处理（只有约 2 ms 延迟），「B 增强」包含：

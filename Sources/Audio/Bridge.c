@@ -70,6 +70,7 @@ Bridge *bridge_new(const char *path) {
     limiter_init(&b->limiter, RATE);
     Shared *s = b->shared;
     atomic_store(&s->volume, -2000);
+    atomic_store(&s->target, 512 + MARGIN);
     atomic_store(&s->captureBeat, now_ns());
     s->size = sizeof(Shared);
     s->magic = MAGIC;
@@ -235,6 +236,13 @@ int32_t bridge_start(Bridge *b, uint32_t id) {
     CHECK(AudioUnitSetProperty(b->in, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &f, sizeof f));
     AURenderCallbackStruct cb = {capture, b};
     CHECK(AudioUnitSetProperty(b->in, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 0, &cb, sizeof cb));
+    // 缩短每次回调的帧数以降低延迟。只影响本进程；设备不接受时沿用默认值。
+    UInt32 frames = CAPTURE_FRAMES;
+    UInt32 size = 4;
+    AudioUnitSetProperty(b->in, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &frames, 4);
+    if (AudioUnitGetProperty(b->in, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &frames, &size) || frames > 4096)
+        frames = 512;
+    atomic_store(&b->shared->target, (int)frames + MARGIN);
     CHECK(AudioUnitInitialize(b->in));
     if (!bridge_bound(b, id)) return kAudio_ParamError;    // 绝不落到实体麦克风
     return AudioOutputUnitStart(b->in);
@@ -265,6 +273,8 @@ int32_t bridge_start_output(Bridge *b, uint32_t id) {
     CHECK(AudioUnitSetProperty(b->out, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &f, sizeof f));
     AURenderCallbackStruct cb = {play_local, b};
     CHECK(AudioUnitSetProperty(b->out, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb));
+    UInt32 frames = 256;    // 耳机孔输出每次约 5 ms
+    AudioUnitSetProperty(b->out, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &frames, 4);
     CHECK(AudioUnitInitialize(b->out));
     if (!bridge_output_bound(b, id)) return kAudio_ParamError;
     atomic_store(&b->shared->read, atomic_load(&b->shared->write));
@@ -312,7 +322,7 @@ Snapshot bridge_stats(Bridge *b) {
                       .breaks = s->under + s->over,
                       .usbIssues = s->errors + s->gaps,
                       .makeup = atomic_load(&b->makeup) / 1000.,
-                      .captureError = b->error,
+                      .captureError = b->error, .bufferMs = (atomic_load(&s->target) - PACKETS * NOMINAL / 2) / 48.,
                       .sender = s->sender,
                       .alive = beat && now_ns() < beat + 3000000000ull};
 }
