@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleExecutable</key><string>GM550Studio</string>
+    <key>CFBundleIdentifier</key><string>local.gm550.studio</string>
+    <key>CFBundleName</key><string>GM550 Audio Studio</string>
+    <key>CFBundleDisplayName</key><string>GM550 Audio Studio</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>2.0</string>
+    <key>CFBundleVersion</key><string>2.0</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>只从 BlackHole 2ch 虚拟输入接收系统声音，不保存声音，不使用实体麦克风。</string>
+</dict>
+</plist>
